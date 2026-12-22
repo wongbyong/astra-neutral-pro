@@ -121,11 +121,13 @@ def compute_cn_futures_hedge(
             total_cost = commission + rollover_cost + basis_cost
             delta_lots = lots - existing_lots
 
-            # Layer 1: Mathematical Feasibility
-            severe_over_hedge = (lots > 0) and (residual_nav_beta < target_beta - 0.35)
+            # Layer 1: Mathematical Feasibility — reject if 1+ lots makes Beta error WORSE than doing nothing (0 lots)!
+            unhedged_beta_err = abs((long_nominal_beta_unified / max(1.0, nav)) - target_beta)
+            worse_than_no_hedge = (lots > 0) and (beta_err >= unhedged_beta_err - 1e-4)
+            severe_over_hedge = (lots > 0) and ((residual_nav_beta < target_beta - 0.35) or worse_than_no_hedge)
             math_ok = (lots > 0) and (not severe_over_hedge)
             math_reason = (
-                f"单手名义价值 ¥{lot_notional:,.0f} 过大，开 {lots} 手将导致严重过度对冲（残余Beta={residual_nav_beta:+.3f}）"
+                f"单手名义价值 ¥{lot_notional:,.0f} 过大，开 {lots} 手后残余Beta={residual_nav_beta:+.3f}（偏离目标反而不如不对冲）"
                 if severe_over_hedge else ("未开立对冲手数" if lots == 0 else f"整数手取整后残余NAV Beta={residual_nav_beta:+.4f}（偏差 {beta_err:.4f}）")
             )
 

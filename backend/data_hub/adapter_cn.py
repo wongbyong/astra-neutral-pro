@@ -462,8 +462,21 @@ def fetch_cn_history_akshare(symbol: str, days: int = 420, is_index: bool = Fals
         return None, "akshare:error"
 
 
+def _run_with_timeout(fn, timeout_sec: float = 4.5):
+    """Run blocking third-party AKShare call with strict hard timeout so overseas cloud IPs never hang."""
+    from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeout
+    pool = ThreadPoolExecutor(max_workers=1)
+    fut = pool.submit(fn)
+    try:
+        return fut.result(timeout=timeout_sec)
+    except (FuturesTimeout, Exception):
+        return None
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+
+
 def fetch_cn_fundamentals(symbol: str, quote: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    """Fetch real CN fundamental metrics with explicit period and source tracking."""
+    """Fetch real CN fundamental metrics with strict 4.5s timeout protection & explicit period/source tracking."""
     fundamentals: Dict[str, Any] = {
         "pe_ttm": quote.get("pe_ttm") if quote else None,
         "pb": quote.get("pb") if quote else None,
@@ -491,48 +504,45 @@ def fetch_cn_fundamentals(symbol: str, quote: Optional[Dict[str, Any]] = None) -
     try:
         import akshare as ak
 
-        try:
-            fin_df = ak.stock_financial_analysis_indicator(symbol=symbol, start_year=str(date.today().year - 2))
-            if fin_df is not None and not fin_df.empty:
-                latest = fin_df.iloc[-1]
+        fin_df = _run_with_timeout(
+            lambda: ak.stock_financial_analysis_indicator(symbol=symbol, start_year=str(date.today().year - 2)),
+            timeout_sec=4.5,
+        )
+        if fin_df is not None and not fin_df.empty:
+            latest = fin_df.iloc[-1]
 
-                def _num(col_candidates: List[str]) -> Optional[float]:
-                    for c in col_candidates:
-                        if c in fin_df.columns:
-                            val = pd.to_numeric(latest[c], errors="coerce")
-                            if pd.notna(val):
-                                return float(val)
-                    return None
+            def _num(col_candidates: List[str]) -> Optional[float]:
+                for c in col_candidates:
+                    if c in fin_df.columns:
+                        val = pd.to_numeric(latest[c], errors="coerce")
+                        if pd.notna(val):
+                            return float(val)
+                return None
 
-                fundamentals["roe"] = _num(["净资产收益率(%)", "加权净资产收益率(%)"])
-                fundamentals["roa"] = _num(["总资产净利润率(%)", "资产报酬率(%)"])
-                fundamentals["gross_margin"] = _num(["销售毛利率(%)"])
-                fundamentals["net_margin"] = _num(["销售净利率(%)"])
-                fundamentals["debt_to_asset"] = _num(["资产负债率(%)"])
-                fundamentals["revenue_growth"] = _num(["主营业务收入增长率(%)", "营业收入增长率(%)"])
-                fundamentals["net_profit_growth"] = _num(["净利润增长率(%)"])
-                fundamentals["eps_growth"] = _num(["每股收益增长率(%)", "净利润增长率(%)"])
-                fundamentals["operating_cashflow_ratio"] = _num(["经营现金净流量与净利润的比率(%)", "每股经营性现金流(元)"])
-                if "日期" in fin_df.columns:
-                    fundamentals["fiscal_period"] = str(latest["日期"])
-                fundamentals["source"] = "akshare:sina_financial_indicator"
-        except Exception:
-            pass
+            fundamentals["roe"] = _num(["净资产收益率(%)", "加权净资产收益率(%)"])
+            fundamentals["roa"] = _num(["总资产净利润率(%)", "资产报酬率(%)"])
+            fundamentals["gross_margin"] = _num(["销售毛利率(%)"])
+            fundamentals["net_margin"] = _num(["销售净利率(%)"])
+            fundamentals["debt_to_asset"] = _num(["资产负债率(%)"])
+            fundamentals["revenue_growth"] = _num(["主营业务收入增长率(%)", "营业收入增长率(%)"])
+            fundamentals["net_profit_growth"] = _num(["净利润增长率(%)"])
+            fundamentals["eps_growth"] = _num(["每股收益增长率(%)", "净利润增长率(%)"])
+            fundamentals["operating_cashflow_ratio"] = _num(["经营现金净流量与净利润的比率(%)", "每股经营性现金流(元)"])
+            if "日期" in fin_df.columns:
+                fundamentals["fiscal_period"] = str(latest["日期"])
+            fundamentals["source"] = "akshare:sina_financial_indicator"
 
-        try:
-            news_df = ak.stock_news_em(symbol=symbol)
-            if news_df is not None and not news_df.empty:
-                items = []
-                for _, row in news_df.head(6).iterrows():
-                    items.append({
-                        "title": str(row.get("新闻标题", "")),
-                        "published_at": str(row.get("发布时间", "")),
-                        "source": str(row.get("文章来源", "东方财富")),
-                        "url": str(row.get("新闻链接", "")),
-                    })
-                fundamentals["news"] = items
-        except Exception:
-            pass
+        news_df = _run_with_timeout(lambda: ak.stock_news_em(symbol=symbol), timeout_sec=3.0)
+        if news_df is not None and not news_df.empty:
+            items = []
+            for _, row in news_df.head(6).iterrows():
+                items.append({
+                    "title": str(row.get("新闻标题", "")),
+                    "published_at": str(row.get("发布时间", "")),
+                    "source": str(row.get("文章来源", "东方财富")),
+                    "url": str(row.get("新闻链接", "")),
+                })
+            fundamentals["news"] = items
     except Exception:
         pass
 

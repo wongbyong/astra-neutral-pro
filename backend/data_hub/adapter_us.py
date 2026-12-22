@@ -62,14 +62,13 @@ def _resolve_sec_cik(symbol: str) -> Optional[str]:
 
 
 def _latest_annual_and_prev(us_gaap: Dict[str, Any], tag_candidates: List[str], unit: str = "USD") -> Tuple[Optional[float], Optional[float], Optional[str]]:
-    """Extract latest full-year (10-K / FY) value, prior FY value, and period end date from SEC XBRL."""
+    """Extract latest full-year (10-K / FY) value across ALL candidate XBRL tags (picks newest fiscal end date)."""
+    by_end: Dict[str, Tuple[str, float]] = {}
     for tag in tag_candidates:
         node = us_gaap.get(tag)
         if not node:
             continue
         entries = node.get("units", {}).get(unit, [])
-        # Filter annual 10-K filings (duration ~330-380 days or FY balance sheet items)
-        annuals = []
         for e in entries:
             if e.get("form") not in ("10-K", "10-K/A"):
                 continue
@@ -85,18 +84,15 @@ def _latest_annual_and_prev(us_gaap: Dict[str, Any], tag_candidates: List[str], 
                         continue
                 except Exception:
                     pass
-            annuals.append((end, e.get("filed", ""), float(val)))
-        if annuals:
-            # Deduplicate by period end date keeping latest filed
-            by_end: Dict[str, Tuple[str, float]] = {}
-            for end, filed, val in annuals:
-                if end not in by_end or filed >= by_end[end][0]:
-                    by_end[end] = (filed, val)
-            ordered = sorted(by_end.items(), key=lambda x: x[0])
-            latest_end, (_, latest_val) = ordered[-1]
-            prev_val = ordered[-2][1][1] if len(ordered) >= 2 else None
-            return latest_val, prev_val, f"FY {latest_end} (SEC 10-K)"
-    return None, None, None
+            filed = str(e.get("filed", ""))
+            if end not in by_end or filed >= by_end[end][0]:
+                by_end[end] = (filed, float(val))
+    if not by_end:
+        return None, None, None
+    ordered = sorted(by_end.items(), key=lambda x: x[0])
+    latest_end, (_, latest_val) = ordered[-1]
+    prev_val = ordered[-2][1][1] if len(ordered) >= 2 else None
+    return latest_val, prev_val, f"FY {latest_end} (SEC 10-K)"
 
 
 def _latest_instant_bs(us_gaap: Dict[str, Any], tag_candidates: List[str], unit: str = "USD") -> Tuple[Optional[float], Optional[str]]:

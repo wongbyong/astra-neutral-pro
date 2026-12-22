@@ -299,7 +299,8 @@ def generate_full_stock_decision_and_plans(
     elif hz_fc["selected_model"] in ("INSUFFICIENT_HISTORY", "INSUFFICIENT_OOS"):
         signal_validation_status = "样本不足"
     elif hz_fc["calibrated"]:
-        signal_validation_status = f"已通过指定样本外验证 ({hz_key}, RankIC={hz_fc['oos_metrics']['lgbm_ic'] or hz_fc['oos_metrics']['linear_ic']})"
+        chosen_ic = hz_fc["oos_metrics"]["lgbm_ic"] if "LightGBM" in str(hz_fc["selected_model"]) else hz_fc["oos_metrics"]["linear_ic"]
+        signal_validation_status = f"已通过指定样本外验证 ({hz_key}, RankIC={chosen_ic})"
     else:
         signal_validation_status = "尚未通过验证"
 
