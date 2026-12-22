@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ASTRA NEUTRAL PRO — AI多市场量化交易与Beta中性对冲终端</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/styles.css" />
+  <!-- TradingView Lightweight Charts (Apache-2.0, Attribution retained) -->
+  <script src="https://unpkg.com/lightweight-charts@4.2.1/dist/lightweight-charts.standalone.production.js"></script>
+  <!-- Apache ECharts (Apache-2.0) -->
+  <script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"></script>
+</head>
+<body>
+  <div id="app-shell">
+    <!-- Top Institutional Terminal Header -->
+    <header class="topbar">
+      <div class="brand" id="brand-home">
+        <div class="brand-mark">AN</div>
+        <div class="brand-text">
+          <div class="brand-title">ASTRA NEUTRAL <span class="pro-tag">PRO</span></div>
+          <div class="brand-sub" data-i18n="subtitle">AI多市场量化交易与Beta对冲决策终端</div>
+        </div>
+      </div>
+
+      <!-- Global Quick Symbol Search -->
+      <form class="global-search" id="global-search-form">
+        <select id="global-market-select" title="市场">
+          <option value="AUTO">自动识别</option>
+          <option value="CN">A股 CN</option>
+          <option value="US">美股 US</option>
+        </select>
+        <input id="global-symbol-input" type="text" placeholder="输入代码，如 600519 / 300750 / NVDA / AAPL..." autocomplete="off" />
+        <button type="submit" class="btn btn-primary btn-sm" data-i18n="analyze_btn">深度分析</button>
+      </form>
+
+      <div class="topbar-actions">
+        <div class="status-pill" id="live-status-pill" title="数据源实时状态">
+          <span class="dot dot-ok"></span>
+          <span id="live-status-text">数据源就绪</span>
+        </div>
+        <button class="btn btn-ghost btn-sm" id="btn-copilot-toggle">
+          <span class="copilot-dot"></span>
+          <span data-i18n="ai_copilot">AI操盘助手</span>
+        </button>
+        <button class="btn btn-ghost btn-sm" id="btn-lang-toggle">EN / 中文</button>
+        <button class="btn btn-outline btn-sm" id="btn-auth-status">私人账户</button>
+      </div>
+    </header>
+
+    <!-- Primary Operational Workflow Navigation (Exact 8 Tabs + Secondary Links) -->
+    <nav class="primary-nav" id="primary-nav">
+      <div class="nav-main-items">
+        <button class="nav-item active" data-view="today"><span class="nav-idx">01</span><span data-i18n="nav_today">今日交易</span></button>
+        <button class="nav-item" data-view="scanner"><span class="nav-idx">02</span><span data-i18n="nav_scanner">AI选股</span></button>
+        <button class="nav-item" data-view="stock_detail"><span class="nav-idx">03</span><span data-i18n="nav_stock">个股分析</span></button>
+        <button class="nav-item" data-view="trade_plan"><span class="nav-idx">04</span><span data-i18n="nav_plan">交易方案</span></button>
+        <button class="nav-item" data-view="beta_hedge"><span class="nav-idx">05</span><span data-i18n="nav_hedge">Beta对冲</span></button>
+        <button class="nav-item" data-view="portfolio"><span class="nav-idx">06</span><span data-i18n="nav_portfolio">我的持仓</span></button>
+        <button class="nav-item" data-view="risk_monitor"><span class="nav-idx">07</span><span data-i18n="nav_risk">风险监控</span></button>
+        <button class="nav-item" data-view="daily_review"><span class="nav-idx">08</span><span data-i18n="nav_review">收盘复盘</span></button>
+      </div>
+      <div class="nav-secondary-items">
+        <button class="nav-sec-btn" data-view="validation" data-i18n="nav_validation">历史验证</button>
+        <button class="nav-sec-btn" data-view="methodology" data-i18n="nav_methodology">方法论与开源审计</button>
+        <button class="nav-sec-btn" data-view="data_sources" data-i18n="nav_data">数据与接口说明</button>
+      </div>
+    </nav>
+
+    <!-- Shared Parameter Context Bar -->
+    <div class="context-bar" id="context-bar">
+      <div class="ctx-group">
+        <span class="ctx-label">当前标的</span>
+        <strong class="mono" id="ctx-symbol-display">600519 (CN)</strong>
+      </div>
+      <div class="ctx-group">
+        <label>总资金</label>
+        <input type="number" id="ctx-total-capital" class="ctx-input mono" value="2000000" step="50000" />
+      </div>
+      <div class="ctx-group">
+        <label>计划投入</label>
+        <input type="number" id="ctx-planned-amount" class="ctx-input mono" value="500000" step="10000" />
+      </div>
+      <div class="ctx-group">
+        <label>期货/融券保证金</label>
+        <input type="number" id="ctx-margin" class="ctx-input mono" value="400000" step="20000" />
+      </div>
+      <div class="ctx-group">
+        <label>持仓周期</label>
+        <select id="ctx-horizon" class="ctx-select">
+          <option value="5">5日(短线)</option>
+          <option value="20" selected>20日(波段)</option>
+          <option value="60">60日(中线)</option>
+        </select>
+      </div>
+      <div class="ctx-group">
+        <label>部分对冲目标Beta</label>
+        <input type="number" id="ctx-target-beta" class="ctx-input mono" value="0.35" step="0.05" min="-0.5" max="1.2" style="width:70px;" />
+      </div>
+      <button class="btn btn-primary btn-xs" id="ctx-apply-btn">应用并重算</button>
+      <div class="ctx-disclaimer">仅作量化决策辅助 · 不连接实盘交易 · 真实行情无造假</div>
+    </div>
+
+    <!-- Main Workspace View Container -->
+    <main id="view-container" class="workspace"></main>
+
+    <!-- Footer Attribution & Compliance Notice -->
+    <footer class="terminal-footer">
+      <div>ASTRA NEUTRAL PRO · 仅提供量化研究、仓位测算与Beta中性对冲备选方案，不执行真实订单，不构成投资建议或收益承诺。</div>
+      <div>Charts powered by TradingView Lightweight Charts (Apache-2.0) &amp; Apache ECharts.</div>
+    </footer>
+  </div>
+
+  <!-- Slide-over AI Trading Copilot Drawer -->
+  <aside id="copilot-drawer" class="copilot-drawer hidden">
+    <div class="copilot-header">
+      <div>
+        <div class="copilot-title">AI 操盘辅助助手</div>
+        <div class="copilot-sub">直连实时行情、因子模型、Beta对冲与持仓引擎</div>
+      </div>
+      <button class="btn btn-ghost btn-xs" id="btn-copilot-close">✕</button>
+    </div>
+    <div class="copilot-quick-prompts">
+      <button class="chip-btn" data-prompt="我看好600519贵州茅台，准备投入30万元，帮我看看走势和因子，并计算怎么对冲。">分析茅台30万对冲</button>
+      <button class="chip-btn" data-prompt="我想从A股中找未来20个交易日可能相对强势的股票。">A股20日强势扫描</button>
+      <button class="chip-btn" data-prompt="我的股票组合有较多小盘股，帮我比较IC和IM。">比较IC与IM期货</button>
+      <button class="chip-btn" data-prompt="帮我分析NVDA，准备投入50000美元，比较美股ETF和配对对冲。">美股NVDA对冲测算</button>
+    </div>
+    <div id="copilot-messages" class="copilot-messages"></div>
+    <form id="copilot-form" class="copilot-form">
+      <input id="copilot-input" type="text" placeholder="输入自然语言指令，如：我看好300750投入50万怎么对冲..." />
+      <button type="submit" class="btn btn-primary btn-sm">发送</button>
+    </form>
+  </aside>
+
+  <!-- Toast Notification -->
+  <div id="toast" class="toast hidden"></div>
+
+  <script type="module" src="/static/js/app.js"></script>
+</body>
+</html>

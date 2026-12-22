@@ -1,0 +1,18 @@
+services:
+  - type: web
+    name: astra-neutral-pro
+    runtime: docker
+    plan: free
+    region: singapore
+    healthCheckPath: /api/health
+    envVars:
+      - key: ASTRA_DATA_DIR
+        value: /tmp/astra_data
+      - key: QUOTE_TTL_SECONDS
+        value: "90"
+      - key: TUSHARE_TOKEN
+        sync: false
+      - key: ALPACA_API_KEY
+        sync: false
+      - key: ALPACA_SECRET_KEY
+        sync: false
