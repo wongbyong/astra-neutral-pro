@@ -5,6 +5,7 @@ WORKDIR /app
 # Install minimal system dependencies for LightGBM (libgomp1) and CVXPY
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libgomp1 \
+    libatomic1 \
     gcc \
     g++ \
     && rm -rf /var/lib/apt/lists/*

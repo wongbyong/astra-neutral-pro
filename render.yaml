@@ -10,9 +10,3 @@ services:
         value: /tmp/astra_data
       - key: QUOTE_TTL_SECONDS
         value: "90"
-      - key: TUSHARE_TOKEN
-        sync: false
-      - key: ALPACA_API_KEY
-        sync: false
-      - key: ALPACA_SECRET_KEY
-        sync: false
