@@ -1,4 +1,4 @@
-// Main Frontend Router, Shared Context Sync, Bilingual Switcher & Tool-Wired AI Copilot Drawer
+// Main Frontend Router, Shared Context Sync, Real 6-Service Health Indicator & AI Copilot Drawer
 
 import { api } from "./api.js";
 import { disposeAllCharts } from "./charts.js";
@@ -33,6 +33,36 @@ function syncContextBar() {
   if (authBtn) authBtn.textContent = state.username ? `账户: ${state.username}` : "私人账户";
 }
 
+export async function refreshTopbarHealth() {
+  const pillText = document.getElementById("live-status-text");
+  const dot = document.querySelector("#live-status-pill .dot");
+  try {
+    const sh = await api.dataHealth();
+    state.serviceHealth = sh;
+    const ov = sh.overall_status || "待检测";
+    const services = Object.values(sh.services || {});
+    const bad = services.filter((s) => s.status === "暂不可用").map((s) => s.name);
+    const degraded = services.filter((s) => ["延迟", "使用历史缓存", "部分数据可用"].includes(s.status)).map((s) => s.name);
+
+    if (bad.length > 0) {
+      pillText.textContent = `部分异常 (${bad[0]})`;
+      dot.className = "dot dot-err";
+    } else if (degraded.length > 0) {
+      pillText.textContent = `部分降级 (${degraded.length}项)`;
+      dot.className = "dot dot-warn";
+    } else if (ov === "全部正常") {
+      pillText.textContent = "6项数据服务正常";
+      dot.className = "dot dot-ok";
+    } else {
+      pillText.textContent = "数据服务待探测";
+      dot.className = "dot dot-warn";
+    }
+  } catch {
+    if (pillText) pillText.textContent = "后端连接异常";
+    if (dot) dot.className = "dot dot-err";
+  }
+}
+
 export function navigate(viewName, params = null) {
   if (params) {
     if (params.symbol) state.symbol = String(params.symbol).toUpperCase();
@@ -48,6 +78,7 @@ export function navigate(viewName, params = null) {
         max_volatility_pct: 60,
       };
     }
+    state.unifiedBenchmark = null;
     state.analysisCache = null;
     persistState();
   }
@@ -98,9 +129,9 @@ export function navigate(viewName, params = null) {
     default:
       renderTodayView(container, navigate);
   }
+  setTimeout(refreshTopbarHealth, 1200);
 }
 
-// Minimal safe markdown renderer for AI Copilot responses
 function renderMiniMarkdown(md) {
   let html = md
     .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
@@ -109,24 +140,17 @@ function renderMiniMarkdown(md) {
     .replace(/`([^`]+)`/g, '<code class="mono" style="background:#0f1d35;padding:1px 4px;border-radius:3px;">$1</code>')
     .replace(/^> (.*)$/gm, '<div style="border-left:2px solid var(--accent);padding-left:8px;color:var(--text-secondary);margin:6px 0;">$1</div>');
 
-  // Simple pipe table conversion
   const lines = html.split("\n");
   let inTable = false;
   const out = [];
   for (const line of lines) {
     if (line.trim().startsWith("|") && line.trim().endsWith("|")) {
       if (line.includes("---")) continue;
-      if (!inTable) {
-        out.push("<table><tbody>");
-        inTable = true;
-      }
+      if (!inTable) { out.push("<table><tbody>"); inTable = true; }
       const cells = line.trim().slice(1, -1).split("|").map((c) => `<td>${c.trim()}</td>`).join("");
       out.push(`<tr>${cells}</tr>`);
     } else {
-      if (inTable) {
-        out.push("</tbody></table>");
-        inTable = false;
-      }
+      if (inTable) { out.push("</tbody></table>"); inTable = false; }
       out.push(line.startsWith("- ") ? `<div style="margin:2px 0;">• ${line.slice(2)}</div>` : (line ? `<div>${line}</div>` : "<div style='height:4px;'></div>"));
     }
   }
@@ -142,7 +166,7 @@ function initCopilot() {
   document.getElementById("btn-copilot-toggle").onclick = () => drawer.classList.toggle("hidden");
   document.getElementById("btn-copilot-close").onclick = () => drawer.classList.add("hidden");
 
-  msgs.innerHTML = `<div class="msg msg-bot"><h3>ASTRA AI 操盘助手</h3><div>我已直连真实行情中心、多因子引擎、Beta计算与期货/ETF对冲测算。点击上方快捷指令或直接输入您的持仓与想法。</div></div>`;
+  msgs.innerHTML = `<div class="msg msg-bot"><h3>ASTRA AI 操盘助手</h3><div>已直连统一基准Beta引擎、SEC/A股真实财报与多市场对冲测算。缺失数据时严格标注不编造评价。</div></div>`;
 
   async function sendPrompt(text) {
     if (!text.trim()) return;
@@ -202,6 +226,8 @@ function initShell() {
   syncContextBar();
 
   document.getElementById("brand-home").onclick = () => navigate("today");
+  document.getElementById("live-status-pill").style.cursor = "pointer";
+  document.getElementById("live-status-pill").onclick = () => navigate("data_sources");
 
   document.querySelectorAll(".nav-item, .nav-sec-btn").forEach((btn) => {
     btn.onclick = () => navigate(btn.dataset.view);
@@ -223,6 +249,7 @@ function initShell() {
     const mktSel = document.getElementById("global-market-select").value;
     state.symbol = raw;
     state.market = mktSel === "AUTO" ? (/^\d{6}$/.test(raw) ? "CN" : "US") : mktSel;
+    state.unifiedBenchmark = null;
     state.analysisCache = null;
     persistState();
     navigate("stock_detail");
@@ -240,16 +267,7 @@ function initShell() {
     navigate(state.currentView);
   };
 
-  // Check backend health & live status
-  api.health()
-    .then(() => {
-      document.getElementById("live-status-text").textContent = "真实行情引擎在线";
-    })
-    .catch(() => {
-      document.getElementById("live-status-text").textContent = "后端连接异常";
-      document.querySelector("#live-status-pill .dot").className = "dot dot-err";
-    });
-
+  refreshTopbarHealth();
   initCopilot();
   navigate("today");
 }

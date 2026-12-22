@@ -1,9 +1,12 @@
-"""China A-Share & CFFEX Index Futures Real Data Adapter.
+"""P0-02: Resilient China A-Share & CFFEX Index Futures Real Data Adapter.
 
-Multi-source fallback chain (zero fabricated data):
-1. Optional Tushare Pro (if TUSHARE_TOKEN is configured by the user)
-2. Tencent / Sina Finance real-time & K-line APIs (ultra-fast, low rate-limit)
-3. AKShare (Eastmoney / Sina / Tonghuashun public interfaces)
+Multi-source fallback chain (works reliably on BOTH China local & overseas cloud servers like Render Singapore;
+zero fabricated data):
+1. Optional Tushare Pro (only if user configured TUSHARE_TOKEN)
+2. Tencent fqkline (qfq) -> Tencent kline/kline
+3. Sina Finance CN_MarketData.getKLineData (global JSON endpoint)
+4. Yahoo Finance v8 Chart (600519.SS / 300750.SZ — overseas cloud resilient!)
+5. AKShare (Eastmoney/Sina fallback)
 """
 
 from __future__ import annotations
@@ -43,19 +46,16 @@ def get_active_cffex_contract_codes(ref_date: Optional[date] = None) -> Dict[str
     today = ref_date or date.today()
     y, m = today.year, today.month
     exp = _third_friday(y, m)
-    # If today is past expiration of current month, front month moves to next month
     if today > exp:
         m += 1
         if m > 12:
             m = 1
             y += 1
 
-    # Front month & next month
     months: List[Tuple[int, int]] = [(y, m)]
     m2, y2 = (m + 1, y) if m < 12 else (1, y + 1)
     months.append((y2, m2))
 
-    # Next 2 quarterly months (Mar, Jun, Sep, Dec) not already included
     cy, cm = y2, m2
     while len(months) < 4:
         cm += 1
@@ -85,11 +85,11 @@ def get_active_cffex_contract_codes(ref_date: Optional[date] = None) -> Dict[str
 
 
 def fetch_cn_quote_tencent(symbol: str) -> Optional[Dict[str, Any]]:
-    """Fetch real-time A-share quote + basic valuation (PE/PB/MarketCap/Turnover) from Tencent qt."""
+    """Fetch real-time A-share quote + PE/PB/MarketCap/Turnover from Tencent qt."""
     prefixed = cn_exchange_prefix(symbol)
     url = f"https://qt.gtimg.cn/q={prefixed}"
     try:
-        with httpx.Client(timeout=8.0, headers=HEADERS_GENERIC) as client:
+        with httpx.Client(timeout=6.0, headers=HEADERS_GENERIC) as client:
             r = client.get(url)
             r.raise_for_status()
             text = r.text
@@ -107,13 +107,12 @@ def fetch_cn_quote_tencent(symbol: str) -> Optional[Dict[str, Any]]:
             return None
         name = parts[1].strip()
         open_px = float(parts[5]) if parts[5] else price
-        volume_lots = float(parts[6]) if parts[6] else 0.0  # in lots (100 shares)
-        volume = volume_lots * 100.0
+        volume = (float(parts[6]) if parts[6] else 0.0) * 100.0
         change = float(parts[31]) if parts[31] else (price - prev_close)
         change_pct = float(parts[32]) if parts[32] else ((change / prev_close * 100.0) if prev_close else 0.0)
         high = float(parts[33]) if parts[33] else price
         low = float(parts[34]) if parts[34] else price
-        amount_wan = float(parts[37]) if parts[37] else 0.0  # 万元
+        amount_wan = float(parts[37]) if parts[37] else 0.0
         turnover_rate = float(parts[38]) if parts[38] else None
         pe_ttm = float(parts[39]) if parts[39] and parts[39] not in ("", "-") else None
         float_mcap_yi = float(parts[44]) if parts[44] and parts[44] not in ("", "-") else None
@@ -166,59 +165,260 @@ def fetch_cn_quote_tencent(symbol: str) -> Optional[Dict[str, Any]]:
         return None
 
 
+def fetch_cn_quote_sina(symbol: str) -> Optional[Dict[str, Any]]:
+    """Fast real-time A-share quote fallback via Sina hq.sinajs.cn (works globally)."""
+    prefixed = cn_exchange_prefix(symbol)
+    try:
+        with httpx.Client(timeout=6.0, headers=HEADERS_SINA) as client:
+            r = client.get(f"https://hq.sinajs.cn/list={prefixed}")
+            r.raise_for_status()
+        m = re.search(r'"([^"]+)"', r.text)
+        if not m or not m.group(1):
+            return None
+        f = m.group(1).split(",")
+        if len(f) < 32:
+            return None
+        name = f[0].strip()
+        open_px = float(f[1]) if f[1] else 0.0
+        prev_close = float(f[2]) if f[2] else 0.0
+        price = float(f[3]) if f[3] and float(f[3]) > 0 else prev_close
+        if price <= 0:
+            return None
+        high = float(f[4]) if f[4] else price
+        low = float(f[5]) if f[5] else price
+        volume = float(f[8]) if f[8] else 0.0
+        amount = float(f[9]) if f[9] else price * volume
+        chg = price - prev_close
+        chg_pct = (chg / prev_close * 100.0) if prev_close else 0.0
+        quote_time = f"{f[30]} {f[31]} CST"
+        meta = UNIVERSE_LOOKUP.get(symbol, {})
+        return {
+            "market": "CN",
+            "symbol": symbol,
+            "name": name,
+            "sector": meta.get("sector", "A股综合"),
+            "price": round(price, 4),
+            "prev_close": round(prev_close, 4),
+            "open": round(open_px, 4),
+            "high": round(high, 4),
+            "low": round(low, 4),
+            "change": round(chg, 4),
+            "change_pct": round(chg_pct, 2),
+            "volume": volume,
+            "amount": amount,
+            "turnover_rate": None,
+            "pe_ttm": None,
+            "pb": None,
+            "total_market_cap": None,
+            "float_market_cap": None,
+            "is_st": ("ST" in name.upper()) or ("退" in name),
+            "is_suspended": volume <= 0 and open_px <= 0,
+            "is_limit_up": False,
+            "is_limit_down": False,
+            "currency": "CNY",
+            "quote_time": quote_time,
+            "source": "sina:hq.sinajs.cn",
+            "delay_note": "A股准实时行情(新浪源)",
+        }
+    except Exception:
+        return None
+
+
+def fetch_cn_history_tushare(symbol: str, days: int = 420, is_index: bool = False) -> Tuple[Optional[pd.DataFrame], str]:
+    """Optional Tushare Pro adapter (used ONLY if user configured TUSHARE_TOKEN)."""
+    if not TUSHARE_TOKEN:
+        return None, "tushare(not_configured)"
+    try:
+        ts_code = f"{symbol}.SH" if (is_index and not symbol.startswith("399")) or symbol.startswith(("6", "9")) else f"{symbol}.SZ"
+        api_name = "index_daily" if is_index else "daily"
+        start_dt = (datetime.now() - timedelta(days=int(days * 1.6))).strftime("%Y%m%d")
+        end_dt = datetime.now().strftime("%Y%m%d")
+        payload = {
+            "api_name": api_name,
+            "token": TUSHARE_TOKEN,
+            "params": {"ts_code": ts_code, "start_date": start_dt, "end_date": end_dt},
+            "fields": "trade_date,open,high,low,close,vol,amount",
+        }
+        with httpx.Client(timeout=10.0) as client:
+            r = client.post("https://api.tushare.pro", json=payload)
+            r.raise_for_status()
+            data = r.json().get("data", {})
+        items = data.get("items") or []
+        fields = data.get("fields") or []
+        if len(items) < 15:
+            return None, "tushare(empty)"
+        df = pd.DataFrame(items, columns=fields)
+        df["trade_date"] = pd.to_datetime(df["trade_date"], format="%Y%m%d")
+        df["volume"] = pd.to_numeric(df["vol"], errors="coerce") * 100.0
+        df["amount"] = pd.to_numeric(df["amount"], errors="coerce") * 1000.0
+        for col in ("open", "high", "low", "close"):
+            df[col] = pd.to_numeric(df[col], errors="coerce")
+        df = df[["trade_date", "open", "high", "low", "close", "volume", "amount"]].dropna().sort_values("trade_date").reset_index(drop=True)
+        return df, "tushare:pro"
+    except Exception:
+        return None, "tushare(error)"
+
+
 def fetch_cn_history_tencent(symbol: str, days: int = 420, is_index: bool = False) -> Tuple[Optional[pd.DataFrame], str]:
-    """Fetch forward-adjusted (qfq) daily K-line via Tencent ifzq API (fast & reliable)."""
+    """Fetch daily K-line via Tencent ifzq API (tries fqkline qfq first for stocks, then kline/kline fallback)."""
     if symbol.startswith(("sh", "sz", "bj")):
         prefixed = symbol
     elif is_index:
-        # CSI/SSE indices (000016, 000300, 000905, 000852) live under 'sh'; SZSE indices start with '399'
         prefixed = f"sz{symbol}" if symbol.startswith("399") else f"sh{symbol}"
     else:
         prefixed = cn_exchange_prefix(symbol)
-    if is_index:
-        param = f"{prefixed},day,,,{days}"
-        url = f"https://web.ifzq.gtimg.cn/appstock/app/kline/kline?param={param}"
+
+    urls = (
+        [(f"https://web.ifzq.gtimg.cn/appstock/app/kline/kline?param={prefixed},day,,,{days}", "tencent:kline")]
+        if is_index
+        else [
+            (f"https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param={prefixed},day,,,{days},qfq", "tencent:fqkline(qfq)"),
+            (f"https://web.ifzq.gtimg.cn/appstock/app/kline/kline?param={prefixed},day,,,{days}", "tencent:kline"),
+        ]
+    )
+
+    last_err = "tencent(empty)"
+    for url, tag in urls:
+        try:
+            with httpx.Client(timeout=8.0, headers=HEADERS_GENERIC) as client:
+                r = client.get(url)
+                r.raise_for_status()
+                payload = r.json()
+            node = payload.get("data", {}).get(prefixed, {})
+            rows = node.get("qfqday") or node.get("day") or []
+            if not rows or len(rows) < 15:
+                last_err = f"{tag}(empty)"
+                continue
+            records = []
+            for row in rows:
+                if len(row) < 6:
+                    continue
+                dt = str(row[0])[:10]
+                o, c, h, l, v = float(row[1]), float(row[2]), float(row[3]), float(row[4]), float(row[5])
+                if c <= 0:
+                    continue
+                vol_shares = v * 100.0 if not is_index else v
+                records.append({
+                    "trade_date": dt,
+                    "open": o,
+                    "high": h,
+                    "low": l,
+                    "close": c,
+                    "volume": vol_shares,
+                    "amount": c * vol_shares,
+                })
+            if len(records) >= 15:
+                df = pd.DataFrame(records)
+                df["trade_date"] = pd.to_datetime(df["trade_date"])
+                df = df.drop_duplicates(subset=["trade_date"]).sort_values("trade_date").reset_index(drop=True)
+                return df, tag
+        except Exception:
+            last_err = f"{tag}(error)"
+    return None, last_err
+
+
+def fetch_cn_history_sina(symbol: str, days: int = 420, is_index: bool = False) -> Tuple[Optional[pd.DataFrame], str]:
+    """Global-accessible Sina Finance daily K-line JSON API (reliable on overseas cloud IPs)."""
+    if symbol.startswith(("sh", "sz", "bj")):
+        prefixed = symbol
+    elif is_index:
+        prefixed = f"sz{symbol}" if symbol.startswith("399") else f"sh{symbol}"
     else:
-        param = f"{prefixed},day,,,{days},qfq"
-        url = f"https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param={param}"
+        prefixed = cn_exchange_prefix(symbol)
+    url = (
+        f"https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/"
+        f"CN_MarketData.getKLineData?symbol={prefixed}&scale=240&ma=no&datalen={min(days, 600)}"
+    )
     try:
-        with httpx.Client(timeout=12.0, headers=HEADERS_GENERIC) as client:
+        with httpx.Client(timeout=8.0, headers=HEADERS_SINA) as client:
             r = client.get(url)
             r.raise_for_status()
-            payload = r.json()
-        node = payload.get("data", {}).get(prefixed, {})
-        rows = node.get("qfqday") or node.get("day") or []
-        if not rows or len(rows) < 15:
-            return None, "tencent:ifzq(empty)"
+            rows = r.json()
+        if not isinstance(rows, list) or len(rows) < 15:
+            return None, "sina:kline(empty)"
         records = []
         for row in rows:
-            if len(row) < 6:
-                continue
-            dt = str(row[0])[:10]
-            o, c, h, l, v = float(row[1]), float(row[2]), float(row[3]), float(row[4]), float(row[5])
+            c = float(row.get("close", 0))
             if c <= 0:
                 continue
-            # Tencent volume is in lots (100 shares) for stocks; convert to shares
-            vol_shares = v * 100.0 if not is_index else v
+            v = float(row.get("volume", 0))
             records.append({
-                "trade_date": dt,
-                "open": o,
-                "high": h,
-                "low": l,
+                "trade_date": str(row.get("day", ""))[:10],
+                "open": float(row.get("open", c)),
+                "high": float(row.get("high", c)),
+                "low": float(row.get("low", c)),
                 "close": c,
-                "volume": vol_shares,
-                "amount": c * vol_shares,
+                "volume": v,
+                "amount": c * v,
             })
+        if len(records) < 15:
+            return None, "sina:kline(short)"
         df = pd.DataFrame(records)
         df["trade_date"] = pd.to_datetime(df["trade_date"])
         df = df.drop_duplicates(subset=["trade_date"]).sort_values("trade_date").reset_index(drop=True)
-        return df, "tencent:web.ifzq.gtimg.cn(qfq)"
+        return df, "sina:CN_MarketData.getKLineData"
     except Exception:
-        return None, "tencent:ifzq(error)"
+        return None, "sina:kline(error)"
+
+
+def fetch_cn_history_yahoo(symbol: str, days: int = 420, is_index: bool = False) -> Tuple[Optional[pd.DataFrame], str]:
+    """Overseas cloud-friendly Yahoo Finance fallback for A-shares (600519.SS / 300750.SZ / 000300.SS)."""
+    if is_index:
+        suffix = ".SZ" if symbol.startswith("399") else ".SS"
+    else:
+        suffix = ".SS" if symbol.startswith(("6", "9", "5")) else ".SZ"
+    yf_sym = f"{symbol}{suffix}"
+    url = f"https://query1.finance.yahoo.com/v8/finance/chart/{yf_sym}?range=2y&interval=1d"
+    try:
+        with httpx.Client(timeout=8.0, headers=HEADERS_GENERIC) as client:
+            r = client.get(url)
+            r.raise_for_status()
+            payload = r.json()
+        res = payload.get("chart", {}).get("result")
+        if not res:
+            return None, f"yahoo:{yf_sym}(empty)"
+        item = res[0]
+        ts = item.get("timestamp", [])
+        quote = item.get("indicators", {}).get("quote", [{}])[0]
+        adj = item.get("indicators", {}).get("adjclose", [{}])
+        adj_close = adj[0].get("adjclose") if adj else None
+        closes = quote.get("close", [])
+        opens = quote.get("open", [])
+        highs = quote.get("high", [])
+        lows = quote.get("low", [])
+        vols = quote.get("volume", [])
+        rows = []
+        for i, t in enumerate(ts):
+            c = closes[i] if i < len(closes) else None
+            if c is None or c <= 0:
+                continue
+            ratio = (adj_close[i] / c) if (adj_close and i < len(adj_close) and adj_close[i] and c) else 1.0
+            o = (opens[i] if i < len(opens) and opens[i] is not None else c) * ratio
+            h = (highs[i] if i < len(highs) and highs[i] is not None else c) * ratio
+            l = (lows[i] if i < len(lows) and lows[i] is not None else c) * ratio
+            c_adj = c * ratio
+            v = float(vols[i]) if (i < len(vols) and vols[i] is not None) else 0.0
+            rows.append({
+                "trade_date": datetime.fromtimestamp(t, tz=timezone.utc).strftime("%Y-%m-%d"),
+                "open": o,
+                "high": h,
+                "low": l,
+                "close": c_adj,
+                "volume": v,
+                "amount": c_adj * v,
+            })
+        if len(rows) < 15:
+            return None, f"yahoo:{yf_sym}(short)"
+        df = pd.DataFrame(rows)
+        df["trade_date"] = pd.to_datetime(df["trade_date"])
+        df = df.drop_duplicates(subset=["trade_date"]).sort_values("trade_date").tail(days).reset_index(drop=True)
+        return df, f"yahoo:v8_chart({yf_sym},adj)"
+    except Exception:
+        return None, f"yahoo:{yf_sym}(error)"
 
 
 def fetch_cn_history_akshare(symbol: str, days: int = 420, is_index: bool = False) -> Tuple[Optional[pd.DataFrame], str]:
-    """Fetch daily OHLCV from AKShare (Eastmoney/Sina)."""
+    """Fetch daily OHLCV from AKShare (Sina/Eastmoney)."""
     try:
         import akshare as ak
 
@@ -256,14 +456,14 @@ def fetch_cn_history_akshare(symbol: str, days: int = 420, is_index: bool = Fals
             df["trade_date"] = pd.to_datetime(df["trade_date"])
             for col in ("open", "high", "low", "close", "volume", "amount"):
                 df[col] = pd.to_numeric(df[col], errors="coerce")
-            df["volume"] = df["volume"] * 100.0  # Eastmoney volume in lots
+            df["volume"] = df["volume"] * 100.0
             return df[["trade_date", "open", "high", "low", "close", "volume", "amount"]].dropna().reset_index(drop=True), "akshare:stock_zh_a_hist(qfq)"
     except Exception:
         return None, "akshare:error"
 
 
 def fetch_cn_fundamentals(symbol: str, quote: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    """Fetch real CN fundamental metrics (ROE, margins, growth, debt ratio, cashflow, industry) via AKShare/Eastmoney."""
+    """Fetch real CN fundamental metrics with explicit period and source tracking."""
     fundamentals: Dict[str, Any] = {
         "pe_ttm": quote.get("pe_ttm") if quote else None,
         "pb": quote.get("pb") if quote else None,
@@ -282,26 +482,14 @@ def fetch_cn_fundamentals(symbol: str, quote: Optional[Dict[str, Any]] = None) -
         "cashflow_growth": None,
         "sector": (quote.get("sector") if quote else None) or UNIVERSE_LOOKUP.get(symbol, {}).get("sector", "A股综合"),
         "total_market_cap": quote.get("total_market_cap") if quote else None,
-        "source": "tencent:quote_basic",
+        "fiscal_period": None,
+        "source": "tencent:quote_basic" if (quote and quote.get("pe_ttm")) else "unavailable",
         "announcements": [],
         "news": [],
     }
 
-    # Try Eastmoney individual info & financial abstract via AKShare (with tight timeout protection)
     try:
         import akshare as ak
-
-        try:
-            info_df = ak.stock_individual_info_em(symbol=symbol)
-            if info_df is not None and not info_df.empty:
-                info_map = dict(zip(info_df["item"].astype(str), info_df["value"]))
-                if info_map.get("行业"):
-                    fundamentals["sector"] = str(info_map["行业"])
-                if info_map.get("总市值") and not fundamentals["total_market_cap"]:
-                    fundamentals["total_market_cap"] = float(info_map["总市值"])
-                fundamentals["source"] = "akshare:eastmoney_info"
-        except Exception:
-            pass
 
         try:
             fin_df = ak.stock_financial_analysis_indicator(symbol=symbol, start_year=str(date.today().year - 2))
@@ -325,6 +513,8 @@ def fetch_cn_fundamentals(symbol: str, quote: Optional[Dict[str, Any]] = None) -
                 fundamentals["net_profit_growth"] = _num(["净利润增长率(%)"])
                 fundamentals["eps_growth"] = _num(["每股收益增长率(%)", "净利润增长率(%)"])
                 fundamentals["operating_cashflow_ratio"] = _num(["经营现金净流量与净利润的比率(%)", "每股经营性现金流(元)"])
+                if "日期" in fin_df.columns:
+                    fundamentals["fiscal_period"] = str(latest["日期"])
                 fundamentals["source"] = "akshare:sina_financial_indicator"
         except Exception:
             pass
@@ -350,12 +540,7 @@ def fetch_cn_fundamentals(symbol: str, quote: Optional[Dict[str, Any]] = None) -
 
 
 def fetch_cffex_futures_live() -> Tuple[Dict[str, Any], str]:
-    """Fetch real live CFFEX futures quotes (IF, IH, IC, IM): continuous + actual tradable month contracts.
-
-    Also fetches spot index quotes to calculate exact basis, annualized basis, volume, open interest,
-    contract notional, margin requirements, and days to expiry.
-    """
-    # Step 1: get spot index quotes first to align real market date
+    """Fetch real live CFFEX futures quotes (IF, IH, IC, IM): continuous + actual tradable month contracts."""
     spot_codes = [f"sh{spec['index_code']}" for spec in CFFEX_SPECS.values()]
     spot_quotes: Dict[str, Dict[str, Any]] = {}
     market_date = date.today()
@@ -381,11 +566,10 @@ def fetch_cffex_futures_live() -> Tuple[Dict[str, Any], str]:
     except Exception:
         pass
 
-    # Step 2: Build actual tradable contract codes from real exchange date
     contract_calendar = get_active_cffex_contract_codes(market_date)
     sina_codes: List[str] = []
     for prod, contracts in contract_calendar.items():
-        sina_codes.append(f"CFF_RE_{prod}0")  # continuous
+        sina_codes.append(f"CFF_RE_{prod}0")
         for c in contracts:
             sina_codes.append(f"CFF_RE_{c['contract_code']}")
 
@@ -401,9 +585,6 @@ def fetch_cffex_futures_live() -> Tuple[Dict[str, Any], str]:
                     continue
                 code = m.group(1)
                 f = m.group(2).split(",")
-                # Sina CFFEX format:
-                # 0:open, 1:high, 2:low, 3:last, 4:volume, 5:amount, 6:open_interest,
-                # 7:settlement(if closed)/close, 13:prev_settlement, 14:prev_close, 36:date, 37:time
                 if len(f) < 15:
                     continue
                 last_px = float(f[3]) if f[3] and float(f[3]) > 0 else (float(f[13]) if f[13] else 0.0)
@@ -430,11 +611,7 @@ def fetch_cffex_futures_live() -> Tuple[Dict[str, Any], str]:
     except Exception:
         pass
 
-    result: Dict[str, Any] = {
-        "market_date": market_date.isoformat(),
-        "products": {},
-    }
-
+    result: Dict[str, Any] = {"market_date": market_date.isoformat(), "products": {}}
     for prod, spec in CFFEX_SPECS.items():
         spot_info = spot_quotes.get(spec["index_code"], {})
         spot_price = spot_info.get("price")
@@ -471,7 +648,6 @@ def fetch_cffex_futures_live() -> Tuple[Dict[str, Any], str]:
                 "near_expiry_warning": meta["days_to_expiry"] <= 7,
             })
 
-        # Determine most liquid actual tradable contract (excluding near-expiry if <= 3 days and next has liquidity)
         dominant = None
         if contracts_out:
             eligible = [c for c in contracts_out if c["days_to_expiry"] > 3] or contracts_out
@@ -503,7 +679,7 @@ def fetch_cffex_futures_live() -> Tuple[Dict[str, Any], str]:
 
 
 def fetch_cn_market_breadth_and_sectors() -> Dict[str, Any]:
-    """Fetch real A-share market breadth (advancers/decliners, total turnover) and sector performance."""
+    """Fetch real A-share market breadth and sector performance."""
     out: Dict[str, Any] = {
         "advancers": None,
         "decliners": None,
@@ -515,84 +691,57 @@ def fetch_cn_market_breadth_and_sectors() -> Dict[str, Any]:
         "source": "unavailable",
     }
     try:
-        import akshare as ak
-
-        # Sector board performance (Eastmoney industry boards)
-        try:
-            sec_df = ak.stock_board_industry_name_em()
-            if sec_df is not None and not sec_df.empty and "涨跌幅" in sec_df.columns:
-                sec_df["涨跌幅"] = pd.to_numeric(sec_df["涨跌幅"], errors="coerce")
-                sec_df = sec_df.dropna(subset=["涨跌幅"]).sort_values("涨跌幅", ascending=False)
-                top = [
-                    {"name": str(r["板块名称"]), "change_pct": round(float(r["涨跌幅"]), 2)}
-                    for _, r in sec_df.head(5).iterrows()
-                ]
-                bot = [
-                    {"name": str(r["板块名称"]), "change_pct": round(float(r["涨跌幅"]), 2)}
-                    for _, r in sec_df.tail(5).iloc[::-1].iterrows()
-                ]
-                out["top_sectors"] = top
-                out["bottom_sectors"] = bot
-                out["source"] = "akshare:stock_board_industry_name_em"
-        except Exception:
-            pass
+        codes = [cn_exchange_prefix(x["code"]) for x in CN_SCAN_UNIVERSE]
+        with httpx.Client(timeout=6.0, headers=HEADERS_GENERIC) as client:
+            r = client.get(f"https://qt.gtimg.cn/q={','.join(codes)}")
+            r.raise_for_status()
+        adv = dec = flt = 0
+        sector_ret: Dict[str, List[float]] = {}
+        turnover_sum = 0.0
+        for line in r.text.strip().splitlines():
+            m = re.match(r'v_[a-z]+(\d+)="([^"]+)"', line.strip())
+            if not m:
+                continue
+            code = m.group(1)
+            parts = m.group(2).split("~")
+            if len(parts) < 38 or not parts[32]:
+                continue
+            pct = float(parts[32])
+            if pct > 0.05:
+                adv += 1
+            elif pct < -0.05:
+                dec += 1
+            else:
+                flt += 1
+            turnover_sum += float(parts[37]) if parts[37] else 0.0
+            sec = UNIVERSE_LOOKUP.get(code, {}).get("sector", "综合")
+            sector_ret.setdefault(sec, []).append(pct)
+        total = adv + dec + flt
+        if total > 0:
+            out["advancers"] = adv
+            out["decliners"] = dec
+            out["flat"] = flt
+            out["advance_ratio"] = round(adv / total, 3)
+            out["sample_note"] = f"基于{total}只A股核心流动样本统计"
+            out["total_turnover_yi"] = round(turnover_sum / 10000.0, 2)
+            if sector_ret:
+                sec_avg = sorted(
+                    [{"name": k, "change_pct": round(float(np.mean(v)), 2)} for k, v in sector_ret.items()],
+                    key=lambda x: x["change_pct"],
+                    reverse=True,
+                )
+                out["top_sectors"] = sec_avg[:5]
+                out["bottom_sectors"] = sec_avg[-5:][::-1]
+            out["source"] = "tencent:batch_liquid_universe"
     except Exception:
         pass
-
-    # Fast breadth fallback from Tencent batch quote over our liquid CN universe + major indices
-    if out["advancers"] is None:
-        try:
-            codes = [cn_exchange_prefix(x["code"]) for x in CN_SCAN_UNIVERSE]
-            with httpx.Client(timeout=8.0, headers=HEADERS_GENERIC) as client:
-                r = client.get(f"https://qt.gtimg.cn/q={','.join(codes)}")
-                r.raise_for_status()
-            adv = dec = flt = 0
-            sector_ret: Dict[str, List[float]] = {}
-            turnover_sum = 0.0
-            for line in r.text.strip().splitlines():
-                m = re.match(r'v_[a-z]+(\d+)="([^"]+)"', line.strip())
-                if not m:
-                    continue
-                code = m.group(1)
-                parts = m.group(2).split("~")
-                if len(parts) < 38 or not parts[32]:
-                    continue
-                pct = float(parts[32])
-                if pct > 0.05:
-                    adv += 1
-                elif pct < -0.05:
-                    dec += 1
-                else:
-                    flt += 1
-                turnover_sum += float(parts[37]) if parts[37] else 0.0
-                sec = UNIVERSE_LOOKUP.get(code, {}).get("sector", "综合")
-                sector_ret.setdefault(sec, []).append(pct)
-            total = adv + dec + flt
-            if total > 0:
-                out["advancers"] = adv
-                out["decliners"] = dec
-                out["flat"] = flt
-                out["advance_ratio"] = round(adv / total, 3)
-                out["sample_note"] = f"基于{total}只A股核心流动样本统计"
-                out["total_turnover_yi"] = round(turnover_sum / 10000.0, 2)
-                if not out["top_sectors"] and sector_ret:
-                    sec_avg = sorted(
-                        [{"name": k, "change_pct": round(float(np.mean(v)), 2)} for k, v in sector_ret.items()],
-                        key=lambda x: x["change_pct"],
-                        reverse=True,
-                    )
-                    out["top_sectors"] = sec_avg[:5]
-                    out["bottom_sectors"] = sec_avg[-5:][::-1]
-                out["source"] = "tencent:batch_liquid_universe"
-        except Exception:
-            pass
     return out
 
 
 def fetch_usdcny_fx() -> Dict[str, Any]:
     """Fetch real USD/CNY exchange rate with explicit source & timestamp."""
     try:
-        with httpx.Client(timeout=8.0, headers=HEADERS_SINA) as client:
+        with httpx.Client(timeout=6.0, headers=HEADERS_SINA) as client:
             r = client.get("https://hq.sinajs.cn/list=fx_susdcny")
             r.raise_for_status()
             m = re.search(r'"([^"]+)"', r.text)
@@ -610,7 +759,6 @@ def fetch_usdcny_fx() -> Dict[str, Any]:
                         }
     except Exception:
         pass
-
     try:
         import yfinance as yf
         hist = yf.Ticker("CNY=X").history(period="5d")
@@ -625,7 +773,6 @@ def fetch_usdcny_fx() -> Dict[str, Any]:
             }
     except Exception:
         pass
-
     return {
         "pair": "USD/CNY",
         "rate": None,

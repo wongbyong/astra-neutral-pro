@@ -213,19 +213,20 @@ def run_ai_copilot(
         p_c = plan["plans"][2]
         cur_sym = "¥" if plan["currency"] == "CNY" else "$"
         hedge_note = (
-            f"推荐对冲工具 **{p_c['hedge_leg']['instrument_code']}**（{p_c['hedge_leg']['action_summary']}），对冲后组合 Beta 降至 **`{p_c['risk_metrics']['post_hedge_nav_beta']:+.3f}`**，预估保证金 {cur_sym}{p_c['hedge_leg']['margin_required']:,.0f}。"
+            f"推荐对冲工具 **{p_c['hedge_leg']['instrument_code']}**（{p_c['hedge_leg']['action_summary']}｜状态：**{p_c['trade_status']}**），对冲后统一基准 `{plan['unified_benchmark']}` NAV Beta = **`{p_c['risk_metrics']['post_hedge_nav_beta']:+.4f}`**，纯市场-10%损益 `{cur_sym}{p_c['risk_metrics']['pure_market_down_10pct_pnl']:,.0f}`。"
             if p_c["feasible"]
-            else f"⚠️ **{p_c['infeasible_reason']}**（系统已保留方案A及备选建议，不强迫对冲）。"
+            else f"⚠️ **{p_c['infeasible_reason']}**（状态：{p_c['trade_status']}；系统已提供备选方案，不强迫对冲）。"
         )
+        tech_notice_line = f"\n- **数据覆盖警示**：{fac['technical_only_notice']}" if fac.get("technical_only_notice") else ""
         reply = (
-            f"### {q.get('name', sym)} ({plan['symbol']}) 实盘综合决策与对冲测算\n"
+            f"### {q.get('name', sym)} ({plan['symbol']}) 实盘决策与统一基准对冲测算\n"
             f"- **数据来源与时间**：`{plan['provenance']['source']}`｜`{plan['provenance']['quote_time']}`\n"
-            f"- **最新价格**：**{cur_sym}{q['price']}**（日涨跌 `{q.get('change_pct', 0):+.2f}%`）｜综合判断：**【{plan['verdict']['label']}】**\n"
-            f"- **趋势分析**：`{tr['classification']}`（RSI14={tr['indicators']['rsi14']}，60日残差动量={tr['relative_performance'].get('residual_momentum_60d_pct')}%，技术失效参考位 {cur_sym}{tr['key_levels']['invalidation_reference']}）\n"
-            f"- **多因子分位**：**{fac['composite_score']}/100**（动量 {fac['categories']['momentum']['score']} / 质量 {fac['categories']['quality']['score']} / 估值 {fac['categories']['valuation']['score']} / 成长 {fac['categories']['growth']['score']} / 低波 {fac['categories']['volatility']['score']}）\n"
-            f"- **核心 Beta**：对最佳匹配基准 `{bm['primary_benchmark']}` 的 120日 OLS Beta = **`{bm['primary_beta']:.2f}`**\n"
-            f"- **仓位与对冲测算（计划投入 {cur_sym}{planned:,.0f}，周期 {horizon} 日）**：候选买入 `{plan['sizing']['candidate_shares']}` 股（{cur_sym}{plan['sizing']['candidate_amount']:,.0f}）。{hedge_note}\n"
-            f"- **核心逻辑**：{plan['rationale_cn']['why_watch']}"
+            f"- **最新价格**：**{cur_sym}{q['price']}**（日涨跌 `{q.get('change_pct', 0):+.2f}%`）｜观察结论：**【{plan['verdict']['label']}】**\n"
+            f"- **趋势分析**：`{tr['classification']}`（RSI14={tr['indicators']['rsi14']}，60日残差动量={tr['relative_performance'].get('residual_momentum_60d_pct')}%，技术失效位 {cur_sym}{tr['key_levels']['invalidation_reference']}）\n"
+            f"- **多因子分位**：**{fac['display_composite_score']}**（基本面覆盖 {fac['coverage_breakdown']['fundamental_coverage_pct']}%｜动量 {fac['categories']['momentum']['display_score']} / 质量 {fac['categories']['quality']['display_score']} / 估值 {fac['categories']['valuation']['display_score']} / 成长 {fac['categories']['growth']['display_score']}）{tech_notice_line}\n"
+            f"- **统一基准 Beta**：对 `{plan['unified_benchmark']}` 的 {plan['beta_window']}日 OLS Beta = **`{bm['stock_beta_to_unified']:.3f}`**\n"
+            f"- **仓位与对冲（计划投入 {cur_sym}{planned:,.0f}，周期 {horizon} 日）**：候选买入 `{plan['sizing']['candidate_shares']}` 股（{cur_sym}{plan['sizing']['candidate_amount']:,.0f}）。{hedge_note}\n"
+            f"- **实证依据**：{plan['rationale_cn']['why_watch']}"
         )
         pre_params = {"symbol": plan["symbol"], "market": plan["market"], "planned_amount": planned, "total_capital": total_cap, "horizon": horizon}
         actions.append({"label": f"进入 {plan['symbol']} 个股深度决策页", "view": "stock_detail", "params": pre_params})

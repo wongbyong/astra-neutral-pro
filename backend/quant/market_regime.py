@@ -132,14 +132,14 @@ def _classify_regime(
     }
 
 
-def evaluate_market_regime(market: str, force_refresh: bool = False) -> Dict[str, Any]:
+def evaluate_market_regime(market: str, force_refresh: bool = False, allow_cache_on_outage: bool = False) -> Dict[str, Any]:
     """Evaluate full market regime for CN or US with real index, breadth, volatility & style data."""
     mkt = market.upper()
     if mkt == "CN":
         indices: Dict[str, Any] = {}
         prov_list = []
         for code, meta in CN_BENCHMARKS.items():
-            df, prov = data_hub.get_ohlcv(code, market_hint="CN", is_index=True, days=260, force_refresh=force_refresh)
+            df, prov = data_hub.get_ohlcv(code, market_hint="CN", is_index=True, days=260, force_refresh=force_refresh, allow_cache_on_outage=allow_cache_on_outage)
             stats = _analyze_index_series(df, trading_days=242)
             stats["name"] = meta["name"]
             stats["code"] = code

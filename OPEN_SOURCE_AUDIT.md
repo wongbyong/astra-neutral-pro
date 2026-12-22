@@ -16,4 +16,5 @@
 | **Microsoft Qlib** | `microsoft/qlib` | MIT | 活跃 | **架构借鉴，未重装全量框架** | Qlib 依赖偏重（固定历史版本依赖链与本地二进制数据目录），不利于轻量化实时在线终端。本项目吸收其 Alpha158 因子正交化、截面标准化与防泄漏 Walk-Forward 验证范式，构建自研可解释多因子与预测引擎。 |
 | **Riskfolio-Lib** | `dcajasn/Riskfolio-Lib` | BSD-3-Clause | 活跃 | **核心风险模型自研 + CVXPY** | Riskfolio-Lib 依赖大量重型可选包（如特定版本 SciPy/CVXPY/Pybind）。本项目直接使用 CVXPY + SciPy + NumPy 实现风险预算（Risk Parity）、最小方差、CVaR/下行波动与因子归因，保持计算透明度与极速响应。 |
 | **Alpaca SDK (`alpaca-py`)** | `alpacahq/alpaca-py` | Apache-2.0 | 活跃 | **可选环境变量适配器（未强制收费）** | 本项目不执行真实下单，仅在用户主动配置 `ALPACA_API_KEY` / `ALPACA_SECRET_KEY` 后用于增强美股实时快照与可借券标志查询；无密钥时无缝降级至 yfinance + 明确标注借券状态待确认。 |
+| **SEC EDGAR CompanyFacts** | `data.sec.gov/api/xbrl` | 美国证监会公开数据 | 官方长期维护 | **直接集成** | 美股经审计 10-K/10-Q 官方 XBRL 财报核心指标（营收、毛利、净利、股东权益、总资产、经营现金流、资本开支、股本），用于计算真实 PE/PB/PS/ROE/ROA/毛利率/增速与自由现金流收益率，明确标注财报期间，无 API Key 且云端不限流。 |
 | **Tushare Pro / 中金所官方接口** | `tushare.pro` / `cffex.com.cn` | 商业/分级授权 | 官方维护 | **可选配置接入（需用户自有 Token）** | 遵循“未经允许不注册付费账号”原则：代码预留 `TUSHARE_TOKEN` 标准适配器接口，填入后自动启用更全面的 A 股复权、财务三表及指数成分数据；中金所合约规则（IF/IH/IC/IM 乘数、交割日“到期月份第三个周五”、保证金参考）严格按中金所公开合约标准内置并结合实时行情报价计算。 |

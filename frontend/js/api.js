@@ -1,4 +1,4 @@
-// Clean REST API client with automatic private auth header & explicit no-fabrication error surfacing
+// REST API client with async scanner job support & per-service health telemetry
 
 import { state } from "./state.js";
 
@@ -33,12 +33,19 @@ export async function apiRequest(path, options = {}) {
 
 export const api = {
   health: () => apiRequest("/api/health"),
+  dataHealth: () => apiRequest("/api/data/health"),
   regime: (market = "ALL", forceRefresh = false) =>
     apiRequest(`/api/regime?market=${market}&force_refresh=${forceRefresh}`),
   analyze: (payload) =>
     apiRequest("/api/analyze", { method: "POST", body: JSON.stringify(payload) }),
   scanner: (payload) =>
     apiRequest("/api/scanner", { method: "POST", body: JSON.stringify(payload) }),
+  startAsyncScan: (payload) =>
+    apiRequest("/api/scanner/async", { method: "POST", body: JSON.stringify(payload) }),
+  pollScanJob: (jobId) =>
+    apiRequest(`/api/scanner/jobs/${jobId}`),
+  cancelScanJob: (jobId) =>
+    apiRequest(`/api/scanner/jobs/${jobId}/cancel`, { method: "POST" }),
   optimizePortfolio: (payload) =>
     apiRequest("/api/portfolio/optimize", { method: "POST", body: JSON.stringify(payload) }),
   stressTest: (payload) =>
@@ -50,7 +57,6 @@ export const api = {
     apiRequest(`/api/validation/backtest?market=${market}&rebalance_days=${rebalanceDays}`),
   copilot: (message, context = {}) =>
     apiRequest("/api/copilot", { method: "POST", body: JSON.stringify({ message, context }) }),
-  // Auth & Private Vault
   register: (username, password) =>
     apiRequest("/api/auth/register", { method: "POST", body: JSON.stringify({ username, password }) }),
   login: (username, password) =>

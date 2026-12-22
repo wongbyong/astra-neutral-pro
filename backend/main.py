@@ -1,19 +1,7 @@
-"""ASTRA NEUTRAL PRO — FastAPI Production Server.
-
-Serves:
-- Unified DataHub & Market Regime endpoints
-- Mode A Stock Deep Analysis, Beta Matrix, CN/US Hedging & Trade Plan Generator
-- Mode B Multi-Market Opportunity Scanner & Multi-Stock CVXPY Portfolio Optimizer
-- Stress Testing & Historical Crisis Replay
-- Private Authenticated Holdings Vault, Pending Plans, Dynamic Rebalance, Risk Monitor & Daily PnL Attribution
-- Historical Walk-Forward Strategy Validation
-- Tool-Wired AI Trading Copilot
-- Institutional Web Terminal Frontend (static files)
-"""
+"""ASTRA NEUTRAL PRO — FastAPI Production Server (Upgraded for P0-01 to P1-05)."""
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import pandas as pd
@@ -40,7 +28,13 @@ from backend.quant.portfolio_tracker import (
     update_cash_account,
     update_user_settings,
 )
-from backend.quant.scanner import STRATEGIES, scan_market_opportunities
+from backend.quant.scanner import (
+    STRATEGIES,
+    cancel_scan_job,
+    get_scan_job,
+    scan_market_opportunities,
+    start_async_scan,
+)
 from backend.quant.sizing_optimizer import optimize_multi_stock_portfolio
 from backend.quant.stress_test import run_stress_tests
 from backend.quant.trade_plan import generate_full_stock_decision_and_plans
@@ -49,8 +43,8 @@ init_databases()
 
 app = FastAPI(
     title="ASTRA NEUTRAL PRO",
-    description="AI-Powered Multi-Market Trading & Beta-Neutral Hedging Terminal (CN A-Share, CFFEX Futures, US Equities & ETFs)",
-    version="1.0.0",
+    description="AI-Powered Multi-Market Trading & Beta-Neutral Hedging Terminal",
+    version="2.0.0",
 )
 
 app.add_middleware(
@@ -67,8 +61,6 @@ async def _market_data_unavailable_handler(_request, exc: MarketDataUnavailableE
     return JSONResponse(status_code=503, content=exc.to_dict())
 
 
-# ---------- Auth Dependencies ----------
-
 def get_optional_user(authorization: Optional[str] = Header(default=None)) -> Optional[Dict[str, Any]]:
     return verify_token(authorization)
 
@@ -80,7 +72,7 @@ def require_user(authorization: Optional[str] = Header(default=None)) -> Dict[st
     return user
 
 
-# ---------- Pydantic Request Models ----------
+# ---------- Request Schemas ----------
 
 class AuthPayload(BaseModel):
     username: str
@@ -98,9 +90,15 @@ class AnalyzeStockRequest(BaseModel):
     max_single_weight: float = Field(default=0.25, gt=0.01, le=1.0)
     max_risk_budget_pct: float = Field(default=12.0, gt=1.0, le=50.0)
     allow_futures_or_short: bool = True
+    unified_benchmark: Optional[str] = None
+    beta_window: int = Field(default=120)
+    custom_borrow_rate_pct: Optional[float] = None
     existing_positions: List[Dict[str, Any]] = Field(default_factory=list)
     existing_short_futures: List[Dict[str, Any]] = Field(default_factory=list)
+    existing_short_positions: List[Dict[str, Any]] = Field(default_factory=list)
     force_refresh: bool = False
+    allow_cache_on_outage: bool = False
+    simulate_missing_fundamentals: str = "none"
 
 
 class ScannerRequest(BaseModel):
@@ -113,13 +111,14 @@ class ScannerRequest(BaseModel):
     min_avg_amount: float = 0.0
     allow_short: bool = False
     limit: int = 25
+    force_refresh: bool = False
 
 
 class PortfolioOptimizeRequest(BaseModel):
     market: str = "CN"
     symbols: List[str]
     total_capital: float = Field(default=2_000_000.0, gt=0)
-    method: str = "mean_var"  # equal | factor | inv_vol | risk_budget | min_var | mean_var
+    method: str = "mean_var"
     max_single_weight: float = 0.30
     max_sector_weight: float = 0.50
     max_gross_exposure: float = 1.0
@@ -136,18 +135,23 @@ class StressTestRequest(BaseModel):
     short_etf_or_stock_value: float = 0.0
     short_beta: float = 1.0
     futures_short_notional: float = 0.0
+    futures_beta: float = 1.0
     futures_margin_rate: float = 0.15
     available_margin_cash: float = 300_000.0
     market: str = "CN"
+    unified_benchmark: Optional[str] = None
+    currency: Optional[str] = None
+    holding_and_trading_cost: float = 0.0
+    sector_hedge_overlap: float = 0.0
     usd_exposure_ratio: float = 0.0
 
 
 class HoldingCreate(BaseModel):
     symbol: str
     market: Optional[str] = None
-    asset_type: str = "STOCK"  # STOCK | ETF | FUTURES
+    asset_type: str = "STOCK"
     name: Optional[str] = None
-    direction: str = "LONG"  # LONG | SHORT
+    direction: str = "LONG"
     quantity: float = Field(gt=0)
     entry_price: float = Field(gt=0)
     entry_date: Optional[str] = None
@@ -189,16 +193,23 @@ class CopilotRequest(BaseModel):
     context: Optional[Dict[str, Any]] = None
 
 
-# ---------- Core System & Data Hub Endpoints ----------
+# ---------- Core System & Per-Service Real Health Endpoints (P0-02) ----------
 
 @app.get("/api/health")
 def health():
     return {
         "status": "ok",
         "service": "ASTRA NEUTRAL PRO",
+        "version": "2.0.0",
         "no_auto_execution": True,
+        "service_health": data_hub.health.snapshot(),
         "data_sources": data_hub.get_data_sources_status(),
     }
+
+
+@app.get("/api/data/health")
+def get_service_health():
+    return data_hub.health.snapshot()
 
 
 @app.get("/api/meta/universe")
@@ -214,10 +225,7 @@ def get_universe_catalog():
 def get_data_sources():
     audit_path = BASE_DIR / "OPEN_SOURCE_AUDIT.md"
     audit_md = audit_path.read_text(encoding="utf-8") if audit_path.exists() else ""
-    return {
-        "sources": data_hub.get_data_sources_status(),
-        "open_source_audit_md": audit_md,
-    }
+    return {"sources": data_hub.get_data_sources_status(), "open_source_audit_md": audit_md}
 
 
 @app.get("/api/data/futures/cn")
@@ -259,9 +267,15 @@ def analyze_stock_and_plans(req: AnalyzeStockRequest):
         max_single_weight=req.max_single_weight,
         max_risk_budget_pct=req.max_risk_budget_pct,
         allow_futures_or_short=req.allow_futures_or_short,
+        unified_benchmark=req.unified_benchmark,
+        beta_window=req.beta_window,
+        custom_borrow_rate_pct=req.custom_borrow_rate_pct,
         existing_positions=req.existing_positions,
         existing_short_futures=req.existing_short_futures,
+        existing_short_positions=req.existing_short_positions,
         force_refresh=req.force_refresh,
+        allow_cache_on_outage=req.allow_cache_on_outage,
+        simulate_missing_fundamentals=req.simulate_missing_fundamentals,
     )
 
 
@@ -277,8 +291,29 @@ def run_scanner(req: ScannerRequest):
         min_avg_amount=req.min_avg_amount,
         allow_short=req.allow_short,
         limit=req.limit,
-        fast_mode=True,
+        force_refresh=req.force_refresh,
     )
+
+
+@app.post("/api/scanner/async")
+def start_scanner_async(req: ScannerRequest):
+    return start_async_scan(req.model_dump())
+
+
+@app.get("/api/scanner/jobs/{job_id}")
+def poll_scanner_job(job_id: str):
+    job = get_scan_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="未找到该扫描任务")
+    return job
+
+
+@app.post("/api/scanner/jobs/{job_id}/cancel")
+def cancel_scanner_job_endpoint(job_id: str):
+    ok = cancel_scan_job(job_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="未找到该扫描任务")
+    return {"cancelled": True, "job_id": job_id}
 
 
 @app.post("/api/portfolio/optimize")
@@ -299,46 +334,31 @@ def optimize_portfolio(req: PortfolioOptimizeRequest):
         ret_map[sym] = s_ret
         al = pd.concat([s_ret.rename("s"), bm_ret.rename("b")], axis=1).dropna().tail(120)
         beta = float(al["s"].cov(al["b"]) / max(1e-10, al["b"].var())) if len(al) >= 25 else 1.0
-        # Quick momentum + vol composite score for factor weighting
         c = df["close"].astype(float)
         r60 = float((c.iloc[-1] / c.iloc[-61] - 1.0) * 100.0) if len(c) >= 61 else 0.0
         vol = float(s_ret.tail(60).std() * (242 ** 0.5) * 100.0) if len(s_ret) >= 20 else 28.0
         f_score = max(15.0, min(92.0, 50.0 + r60 * 0.8 - (vol - 25.0) * 0.4))
         assets.append({
-            "symbol": sym,
-            "name": q.get("name", sym),
-            "sector": q.get("sector", "综合"),
-            "price": float(q["price"]),
-            "factor_score": round(f_score, 1),
-            "beta": round(beta, 3),
+            "symbol": sym, "name": q.get("name", sym), "sector": q.get("sector", "综合"),
+            "price": float(q["price"]), "factor_score": round(f_score, 1), "beta": round(beta, 3),
         })
 
     returns_df = pd.DataFrame(ret_map).dropna(how="all")
     opt = optimize_multi_stock_portfolio(
-        assets=assets,
-        returns_df=returns_df,
-        total_capital=req.total_capital,
-        market=mkt,
-        method=req.method,
-        max_single_weight=req.max_single_weight,
-        max_sector_weight=req.max_sector_weight,
-        max_gross_exposure=req.max_gross_exposure,
-        futures_margin_reserve_ratio=req.futures_margin_reserve_ratio,
-        risk_aversion=req.risk_aversion,
+        assets=assets, returns_df=returns_df, total_capital=req.total_capital, market=mkt,
+        method=req.method, max_single_weight=req.max_single_weight,
+        max_sector_weight=req.max_sector_weight, max_gross_exposure=req.max_gross_exposure,
+        futures_margin_reserve_ratio=req.futures_margin_reserve_ratio, risk_aversion=req.risk_aversion,
     )
 
-    # Also compute portfolio-level hedge suggestion if feasible
     if opt.get("feasible") and opt.get("total_equity_invested", 0) > 0:
-        port_beta = float(opt["portfolio_nav_beta"])
         nominal_beta = float(opt["portfolio_nominal_beta_exposure"])
-        target_nom = req.total_capital * req.target_beta
-        offset_needed = max(0.0, nominal_beta - target_nom)
+        offset_needed = max(0.0, nominal_beta - req.total_capital * req.target_beta)
         if mkt == "CN":
             fut = data_hub.get_cffex_futures()
-            dom_if = fut["products"].get("IF", {}).get("dominant_contract")
-            dom_ic = fut["products"].get("IC", {}).get("dominant_contract")
             hedge_recs = []
-            for prod, dom in [("IF", dom_if), ("IC", dom_ic)]:
+            for prod in ("IF", "IC"):
+                dom = fut["products"].get(prod, {}).get("dominant_contract")
                 if not dom:
                     continue
                 lot_not = float(dom["contract_notional"])
@@ -347,12 +367,9 @@ def optimize_portfolio(req: PortfolioOptimizeRequest):
                 m_req = lots * float(dom["margin_per_lot_broker"])
                 res_b = (nominal_beta - lots * lot_not) / req.total_capital
                 hedge_recs.append({
-                    "product": prod,
-                    "contract_code": dom["contract_code"],
-                    "theoretical_lots": round(theo, 2),
-                    "integer_lots": lots,
-                    "margin_required": round(m_req, 2),
-                    "residual_nav_beta": round(res_b, 4),
+                    "product": prod, "contract_code": dom["contract_code"],
+                    "theoretical_lots": round(theo, 2), "integer_lots": lots,
+                    "margin_required": round(m_req, 2), "residual_nav_beta": round(res_b, 4),
                     "feasible": lots > 0 and m_req <= req.available_margin and res_b >= req.target_beta - 0.35,
                 })
             opt["portfolio_hedge_recommendations"] = hedge_recs
@@ -360,9 +377,7 @@ def optimize_portfolio(req: PortfolioOptimizeRequest):
             spy_px = float(bench_df["close"].iloc[-1])
             shares = int(round(offset_needed / max(1.0, spy_px)))
             opt["portfolio_hedge_recommendations"] = [{
-                "instrument": "SPY",
-                "short_shares": shares,
-                "short_notional": round(shares * spy_px, 2),
+                "instrument": "SPY", "short_shares": shares, "short_notional": round(shares * spy_px, 2),
                 "residual_nav_beta": round((nominal_beta - shares * spy_px) / req.total_capital, 4),
                 "feasible": shares > 0,
             }]
@@ -371,6 +386,8 @@ def optimize_portfolio(req: PortfolioOptimizeRequest):
 
 @app.post("/api/stress-test")
 def api_stress_test(req: StressTestRequest):
+    ub = req.unified_benchmark or ("000300" if req.market.upper() == "CN" else "SPY")
+    cur = req.currency or ("CNY" if req.market.upper() == "CN" else "USD")
     return run_stress_tests(
         nav=req.nav,
         long_equity_value=req.long_equity_value,
@@ -378,9 +395,14 @@ def api_stress_test(req: StressTestRequest):
         short_etf_or_stock_value=req.short_etf_or_stock_value,
         short_beta=req.short_beta,
         futures_short_notional=req.futures_short_notional,
+        futures_beta=req.futures_beta,
         futures_margin_rate=req.futures_margin_rate,
         available_margin_cash=req.available_margin_cash,
         market=req.market,
+        unified_benchmark=ub,
+        currency=cur,
+        holding_and_trading_cost=req.holding_and_trading_cost,
+        sector_hedge_overlap=req.sector_hedge_overlap,
         usd_exposure_ratio=req.usd_exposure_ratio,
     )
 
@@ -392,11 +414,10 @@ def api_backtest(market: str = "CN", rebalance_days: int = 20):
 
 @app.post("/api/copilot")
 def api_copilot(req: CopilotRequest, user: Optional[Dict[str, Any]] = Depends(get_optional_user)):
-    uid = user["user_id"] if user else None
-    return run_ai_copilot(req.message, user_id=uid, context=req.context)
+    return run_ai_copilot(req.message, user_id=(user["user_id"] if user else None), context=req.context)
 
 
-# ---------- Private Authenticated Account & Portfolio Vault Endpoints ----------
+# ---------- Private Vault Endpoints ----------
 
 @app.post("/api/auth/register")
 def api_register(payload: AuthPayload):
@@ -423,9 +444,7 @@ def api_logout(authorization: Optional[str] = Header(default=None)):
 
 @app.get("/api/auth/me")
 def api_me(user: Optional[Dict[str, Any]] = Depends(get_optional_user)):
-    if not user:
-        return {"authenticated": False}
-    return {"authenticated": True, **user}
+    return {"authenticated": True, **user} if user else {"authenticated": False}
 
 
 @app.get("/api/vault/portfolio")
@@ -440,8 +459,7 @@ def api_vault_add_holding(item: HoldingCreate, user: Dict[str, Any] = Depends(re
 
 @app.delete("/api/vault/holdings/{holding_id}")
 def api_vault_delete_holding(holding_id: int, user: Dict[str, Any] = Depends(require_user)):
-    ok = delete_holding(user["user_id"], holding_id)
-    if not ok:
+    if not delete_holding(user["user_id"], holding_id):
         raise HTTPException(status_code=404, detail="持仓记录不存在")
     return {"deleted": True, "id": holding_id}
 
@@ -470,19 +488,14 @@ def api_vault_save_plan(req: SavePlanRequest, user: Dict[str, Any] = Depends(req
 def api_vault_confirm_plan(plan_id: int, req: ConfirmPlanRequest, user: Dict[str, Any] = Depends(require_user)):
     try:
         return confirm_pending_plan_executed(
-            user_id=user["user_id"],
-            plan_id=plan_id,
-            fill_price=req.fill_price,
-            fill_shares=req.fill_shares,
-            hedge_fill_price=req.hedge_fill_price,
-            hedge_fill_qty=req.hedge_fill_qty,
+            user_id=user["user_id"], plan_id=plan_id,
+            fill_price=req.fill_price, fill_shares=req.fill_shares,
+            hedge_fill_price=req.hedge_fill_price, hedge_fill_qty=req.hedge_fill_qty,
             fees_paid=req.fees_paid,
         )
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
 
-
-# ---------- Static Frontend Serving ----------
 
 FRONTEND_DIR = BASE_DIR / "frontend"
 if FRONTEND_DIR.exists():
@@ -494,4 +507,4 @@ def serve_index():
     index_file = FRONTEND_DIR / "index.html"
     if index_file.exists():
         return FileResponse(str(index_file))
-    return {"message": "ASTRA NEUTRAL PRO API Running. Frontend not yet built."}
+    return {"message": "ASTRA NEUTRAL PRO API Running."}

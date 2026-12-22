@@ -1,8 +1,9 @@
-// 01 | 今日交易 (Home Desk): Mode A + Mode B Dual Entries + CN/US Market Regimes + Pending Plans
+// 01 | 今日交易 (Home Desk): Dual Entry Modes + Real 6-Service Health Strip + CN/US Market Regimes + CFFEX Futures
 
 import { api } from "../api.js";
+import { refreshTopbarHealth } from "../app.js";
 import { tip } from "../i18n.js";
-import { colorClass, fmtNum, fmtPct, persistState, showToast, state } from "../state.js";
+import { colorClass, fmtNum, fmtPct, persistState, showToast, state, statusBadgeClass } from "../state.js";
 
 function renderRegimeCard(reg, label) {
   if (!reg || reg.error) {
@@ -21,8 +22,7 @@ function renderRegimeCard(reg, label) {
         <td class="num ${colorClass(ix.ret_5d)}">${fmtPct(ix.ret_5d)}</td>
         <td class="num ${colorClass(ix.ret_20d)}">${fmtPct(ix.ret_20d)}</td>
         <td class="num">${fmtNum(ix.vol_20d, 1)}%</td>
-      </tr>
-    `).join("");
+      </tr>`).join("");
 
   const leaders = (reg.sector_rotation?.leaders || []).slice(0, 3)
     .map((s) => `<span class="badge badge-green">${s.name} ${fmtPct(s.change_pct ?? s.ret_20d)}</span>`).join(" ");
@@ -32,47 +32,39 @@ function renderRegimeCard(reg, label) {
   return `
     <div class="panel stack" style="gap:10px;">
       <div class="panel-header" style="margin-bottom:0;">
-        <div class="panel-title">
-          ${reg.market_name}
-          <span class="badge ${badgeCls}">${reg.regime}</span>
-        </div>
+        <div class="panel-title">${reg.market_name} <span class="badge ${badgeCls}">${reg.regime}</span></div>
         <div class="row-gap">
-          <span class="panel-sub">风险偏好</span>
-          <strong class="mono accent">${reg.risk_appetite_score}/100</strong>
-          <span class="panel-sub">风险预算系数 <strong class="mono">${reg.linkage.risk_budget_multiplier}x</strong></span>
+          <span class="panel-sub">风险偏好</span><strong class="mono accent">${reg.risk_appetite_score}/100</strong>
+          <span class="panel-sub">预算系数 <strong class="mono">${reg.linkage.risk_budget_multiplier}x</strong></span>
         </div>
       </div>
-
       <div class="table-wrap">
         <table class="data-table">
           <thead><tr><th>核心基准</th><th class="num">最新</th><th class="num">5日</th><th class="num">20日</th><th class="num">20日年化波动</th></tr></thead>
           <tbody>${idxRows}</tbody>
         </table>
       </div>
-
       <div style="font-size:12px;color:var(--text-secondary);">
         <div><strong>风格特征：</strong>${reg.style_analysis?.label || "--"} ｜ <strong>宽度：</strong>上涨占比 ${reg.breadth?.advance_ratio != null ? (reg.breadth.advance_ratio * 100).toFixed(0) + "%" : "--"}</div>
-        <div style="margin-top:4px;"><strong>模型联动策略：</strong>${reg.linkage.guidance}</div>
+        <div style="margin-top:4px;"><strong>联动策略：</strong>${reg.linkage.guidance}</div>
       </div>
-
       <div class="row-gap">
         <span class="muted" style="font-size:11px;">领涨：</span>${leaders || "--"}
         <span class="muted" style="font-size:11px;margin-left:6px;">偏弱：</span>${laggards || "--"}
       </div>
       <div class="panel-sub mono">来源: ${reg.provenance?.source || "--"} | 行情日期: ${reg.provenance?.quote_time || "--"}</div>
-    </div>
-  `;
+    </div>`;
 }
 
 export async function renderTodayView(container, navigate) {
   container.innerHTML = `
     <div class="stack">
-      <!-- Dual Core Operation Modes (Section 02) -->
+      <!-- Dual Core Operation Modes -->
       <div class="grid-2">
         <div class="mode-entry mode-a">
           <div class="row-between">
             <span class="mode-badge">MODE A · 已有看好股票</span>
-            <span class="badge badge-blue">行情→走势→多因子→Beta→对冲→方案闭环</span>
+            <span class="badge badge-blue">5屏投资决策工作台 · 统一基准对冲</span>
           </div>
           <div class="mode-title">分析一只股票并测算对冲方案</div>
           <div class="form-grid">
@@ -102,7 +94,7 @@ export async function renderTodayView(container, navigate) {
             </div>
           </div>
           <div class="row-gap">
-            <button class="btn btn-primary" id="btn-mode-a-go">进入个股深度决策与对冲测算 →</button>
+            <button class="btn btn-primary" id="btn-mode-a-go">进入个股决策工作台 →</button>
             <button class="btn btn-outline btn-sm" data-quick-sym="600519" data-quick-mkt="CN">600519 贵州茅台</button>
             <button class="btn btn-outline btn-sm" data-quick-sym="300750" data-quick-mkt="CN">300750 宁德时代</button>
             <button class="btn btn-outline btn-sm" data-quick-sym="NVDA" data-quick-mkt="US">NVDA 英伟达</button>
@@ -113,7 +105,7 @@ export async function renderTodayView(container, navigate) {
         <div class="mode-entry mode-b">
           <div class="row-between">
             <span class="mode-badge">MODE B · 寻找值得关注的股票</span>
-            <span class="badge badge-green">股票池扫描→多因子中性化→CVXPY组合→对冲</span>
+            <span class="badge badge-green">因子快照缓存 · 异步进度扫描</span>
           </div>
           <div class="mode-title">AI 多因子机会扫描与组合构建</div>
           <div class="form-grid">
@@ -157,7 +149,18 @@ export async function renderTodayView(container, navigate) {
         </div>
       </div>
 
-      <!-- Market Regime Engine Section (CN & US) -->
+      <!-- P0-02: Real 6-Service Independent Health Status Strip -->
+      <div class="panel">
+        <div class="panel-header">
+          <div class="panel-title">分市场数据与计算服务真实状态监控（绝不以服务器存活冒充行情正常）</div>
+          <button class="btn btn-outline btn-xs" id="btn-goto-sources">查看数据源详情与配置 →</button>
+        </div>
+        <div id="service-health-grid" class="grid-3" style="grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px;">
+          <div class="muted">正在检测各分市场真实服务状态...</div>
+        </div>
+      </div>
+
+      <!-- Market Regime Engine -->
       <div class="row-between">
         <div class="panel-title">市场环境判断引擎（先判环境，再做选股与风险预算联动） ${tip("nav_beta")}</div>
         <button class="btn btn-outline btn-xs" id="btn-refresh-regime">刷新实时环境</button>
@@ -167,7 +170,7 @@ export async function renderTodayView(container, navigate) {
         <div class="loading-block"><div class="spinner"></div>正在拉取美股SPY/QQQ/IWM及行业ETF环境...</div>
       </div>
 
-      <!-- CFFEX Live Futures Monitor Strip -->
+      <!-- CFFEX Futures Strip -->
       <div class="panel">
         <div class="panel-header">
           <div class="panel-title">中金所股指期货实盘主力合约监控（IF / IH / IC / IM） ${tip("basis")}</div>
@@ -178,7 +181,6 @@ export async function renderTodayView(container, navigate) {
     </div>
   `;
 
-  // Wire Mode A
   document.getElementById("btn-mode-a-go").onclick = () => {
     const sym = document.getElementById("ma-symbol").value.trim().toUpperCase();
     if (!sym) return showToast("请输入有效的股票代码");
@@ -187,6 +189,7 @@ export async function renderTodayView(container, navigate) {
     state.market = mktSel === "AUTO" ? (/^\d{6}$/.test(sym) ? "CN" : "US") : mktSel;
     state.plannedAmount = Number(document.getElementById("ma-amount").value || state.plannedAmount);
     state.horizonDays = Number(document.getElementById("ma-horizon").value || 20);
+    state.unifiedBenchmark = null;
     state.analysisCache = null;
     persistState();
     navigate("stock_detail");
@@ -205,13 +208,13 @@ export async function renderTodayView(container, navigate) {
         state.plannedAmount = 500000;
         state.availableMargin = 400000;
       }
+      state.unifiedBenchmark = null;
       state.analysisCache = null;
       persistState();
       navigate("stock_detail");
     };
   });
 
-  // Wire Mode B
   document.getElementById("btn-mode-b-go").onclick = () => {
     state.market = document.getElementById("mb-market").value;
     state.horizonDays = Number(document.getElementById("mb-horizon").value || 20);
@@ -226,21 +229,40 @@ export async function renderTodayView(container, navigate) {
     navigate("scanner");
   };
 
-  document.getElementById("btn-open-copilot-today").onclick = () => {
-    document.getElementById("copilot-drawer")?.classList.remove("hidden");
-  };
+  document.getElementById("btn-open-copilot-today").onclick = () => document.getElementById("copilot-drawer")?.classList.remove("hidden");
   document.getElementById("btn-goto-hedge").onclick = () => navigate("beta_hedge");
+  document.getElementById("btn-goto-sources").onclick = () => navigate("data_sources");
+
+  async function renderServiceHealthGrid() {
+    const grid = document.getElementById("service-health-grid");
+    if (!grid) return;
+    try {
+      const sh = await api.dataHealth();
+      state.serviceHealth = sh;
+      grid.innerHTML = Object.values(sh.services || {}).map((s) => `
+        <div class="kpi-card">
+          <div class="row-between">
+            <strong style="font-size:12px;">${s.name}</strong>
+            <span class="badge ${statusBadgeClass(s.status)}">${s.status}</span>
+          </div>
+          <div class="kpi-sub mono" style="margin-top:4px;">源: ${s.source || "--"} ${s.latency_ms != null ? `(${s.latency_ms}ms)` : ""}</div>
+          <div class="kpi-sub" style="font-size:10.5px;">${s.detail || "--"}</div>
+        </div>
+      `).join("");
+      refreshTopbarHealth();
+    } catch {}
+  }
 
   async function loadRegime(force = false) {
     const regEl = document.getElementById("regime-container");
     try {
       const data = (!force && state.regimeCache) ? state.regimeCache : await api.regime("ALL", force);
       state.regimeCache = data;
-      if (regEl) {
-        regEl.innerHTML = renderRegimeCard(data.CN, "中国A股") + renderRegimeCard(data.US, "美国市场");
-      }
+      if (regEl) regEl.innerHTML = renderRegimeCard(data.CN, "中国A股") + renderRegimeCard(data.US, "美国市场");
+      renderServiceHealthGrid();
     } catch (err) {
       if (regEl) regEl.innerHTML = `<div class="alert-box alert-err" style="grid-column:1/-1;">${err.message}</div>`;
+      renderServiceHealthGrid();
     }
   }
 
@@ -254,7 +276,7 @@ export async function renderTodayView(container, navigate) {
         if (!dom) return "";
         return `
           <tr>
-            <td><strong>${dom.contract_code}</strong> <span class="badge badge-blue">主力可交易</span><div class="muted" style="font-size:11px;">${pd.name} (${pd.index_name})</div></td>
+            <td><strong>${dom.contract_code}</strong> <span class="badge badge-blue">实际可交易</span><div class="muted" style="font-size:11px;">${pd.name} (${pd.index_name})</div></td>
             <td class="num">${fmtNum(dom.price, 2)}</td>
             <td class="num">${fmtNum(dom.spot_price, 2)}</td>
             <td class="num ${colorClass(dom.basis)}">${fmtNum(dom.basis, 2)} (${fmtPct(dom.basis_pct)})</td>
@@ -264,30 +286,25 @@ export async function renderTodayView(container, navigate) {
             <td class="num">¥${fmtNum(dom.margin_per_lot_broker, 0)}</td>
             <td class="num">${dom.open_interest?.toLocaleString() || "--"}</td>
             <td>${dom.expiry_date} (${dom.days_to_expiry}天) ${dom.near_expiry_warning ? '<span class="badge badge-red">临近交割</span>' : ""}</td>
-          </tr>
-        `;
+          </tr>`;
       }).join("");
       if (el) {
         el.innerHTML = `
-          <div class="table-wrap">
-            <table class="data-table">
-              <thead><tr>
-                <th>实际交易合约</th><th class="num">期货价</th><th class="num">对应现货</th><th class="num">基差</th>
-                <th class="num">年化基差</th><th class="num">乘数</th><th class="num">单手名义价值</th>
-                <th class="num">参考保证金(15-16%)</th><th class="num">持仓量</th><th>交割日</th>
-              </tr></thead>
-              <tbody>${rows}</tbody>
-            </table>
-          </div>
-          <div class="panel-sub mono" style="margin-top:6px;">数据源: ${fut.provenance?.source || "--"} | 区分连续合约(仅研究参考)与实际可交易月份合约</div>
-        `;
+          <div class="table-wrap"><table class="data-table">
+            <thead><tr><th>实际交易合约</th><th class="num">期货价</th><th class="num">对应现货</th><th class="num">基差</th><th class="num">年化基差</th><th class="num">乘数</th><th class="num">单手名义价值</th><th class="num">参考保证金</th><th class="num">持仓量</th><th>交割日</th></tr></thead>
+            <tbody>${rows}</tbody>
+          </table></div>
+          <div class="panel-sub mono" style="margin-top:6px;">数据源: ${fut.provenance?.source || "--"} | 状态: ${fut.provenance?.sync_status || "--"}</div>`;
       }
+      renderServiceHealthGrid();
     } catch (err) {
       if (el) el.innerHTML = `<div class="alert-box alert-err">${err.message}</div>`;
+      renderServiceHealthGrid();
     }
   }
 
   document.getElementById("btn-refresh-regime").onclick = () => loadRegime(true);
+  renderServiceHealthGrid();
   loadRegime(false);
   loadFuturesStrip();
 }

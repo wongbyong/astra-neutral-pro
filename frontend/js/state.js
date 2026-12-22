@@ -1,6 +1,6 @@
-// Shared cross-page terminal state (Section 26: zero repeated user input across modules)
+// Shared cross-page terminal state (with unified benchmark, beta window, borrow sensitivity & watch rules)
 
-const STORAGE_KEY = "astra_neutral_pro_state_v1";
+const STORAGE_KEY = "astra_neutral_pro_state_v2";
 
 function loadSaved() {
   try {
@@ -23,17 +23,21 @@ export const state = {
   horizonDays: Number(saved.horizonDays || 20),
   targetBetaPartial: Number(saved.targetBetaPartial ?? 0.35),
   maxSingleWeight: Number(saved.maxSingleWeight || 0.30),
+  maxRiskBudgetPct: Number(saved.maxRiskBudgetPct || 12.0),
   allowFuturesOrShort: saved.allowFuturesOrShort ?? true,
-  // Existing positions passed into incremental Mode A analysis (can auto-sync from logged-in vault)
+  unifiedBenchmark: saved.unifiedBenchmark || null, // null -> auto SPY (US) / 000300 (CN)
+  betaWindow: Number(saved.betaWindow || 120),
+  customBorrowRatePct: saved.customBorrowRatePct ?? null,
+  savedWatchRules: saved.savedWatchRules || {},
   existingPositions: [],
   existingShortFutures: [],
-  // Live cached payloads across pages
+  existingShortPositions: [],
   regimeCache: null,
   analysisCache: null,
   scannerCache: null,
   scannerSelectedSymbols: [],
   portfolioCache: null,
-  // Auth token for Private Vault
+  serviceHealth: null,
   authToken: localStorage.getItem("astra_auth_token") || null,
   username: localStorage.getItem("astra_username") || null,
 };
@@ -49,7 +53,12 @@ export function persistState() {
     horizonDays: state.horizonDays,
     targetBetaPartial: state.targetBetaPartial,
     maxSingleWeight: state.maxSingleWeight,
+    maxRiskBudgetPct: state.maxRiskBudgetPct,
     allowFuturesOrShort: state.allowFuturesOrShort,
+    unifiedBenchmark: state.unifiedBenchmark,
+    betaWindow: state.betaWindow,
+    customBorrowRatePct: state.customBorrowRatePct,
+    savedWatchRules: state.savedWatchRules,
   };
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(subset));
@@ -96,6 +105,14 @@ export function colorClass(val) {
   const n = Number(val);
   if (Number.isNaN(n) || n === 0) return "";
   return n > 0 ? "pos" : "neg";
+}
+
+export function statusBadgeClass(statusText) {
+  if (!statusText) return "badge-gray";
+  if (statusText.includes("已确认") || statusText === "正常" || statusText === "全部正常" || statusText === "通过") return "badge-green";
+  if (statusText.includes("待确认") || statusText.includes("延迟") || statusText.includes("缓存") || statusText.includes("部分")) return "badge-amber";
+  if (statusText.includes("不足") || statusText.includes("无法") || statusText.includes("不可用") || statusText.includes("异常") || statusText.includes("未通过")) return "badge-red";
+  return "badge-gray";
 }
 
 export function showToast(msg) {

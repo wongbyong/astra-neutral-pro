@@ -2,7 +2,7 @@
 
 import { api } from "../api.js";
 import { disposeAllCharts, renderEChart } from "../charts.js";
-import { colorClass, fmtNum, fmtPct, state } from "../state.js";
+import { colorClass, fmtNum, fmtPct, state, statusBadgeClass } from "../state.js";
 
 export async function renderValidationView(container) {
   disposeAllCharts();
@@ -135,8 +135,15 @@ export async function renderMethodologyAndDataView(container, mode = "methodolog
       const optRows = s.optional_api_key_sources.map((x) => `
         <tr><td><strong>${x.name}</strong></td><td class="mono">${x.env_var}</td><td>${x.benefit}</td><td><span class="badge ${x.status === "CONFIGURED" ? "badge-green" : "badge-amber"}">${x.status}</span></td></tr>`).join("");
 
+      const shRows = Object.values(s.service_health?.services || {}).map((sv) => `
+        <tr><td><strong>${sv.name}</strong></td><td><span class="badge ${statusBadgeClass(sv.status)}">${sv.status}</span></td><td class="mono">${sv.source || "--"}</td><td class="num mono">${sv.latency_ms != null ? sv.latency_ms + "ms" : "--"}</td><td class="mono muted">${sv.last_success_at || "--"}</td><td>${sv.detail}</td></tr>`).join("");
+
       container.innerHTML = `
         <div class="stack">
+          <div class="panel">
+            <div class="panel-header"><div class="panel-title">分市场 / 分模块实时服务健康状态（P0-02）</div><span class="badge ${statusBadgeClass(s.service_health?.overall_status)}">${s.service_health?.overall_status || "--"}</span></div>
+            <div class="table-wrap"><table class="data-table"><thead><tr><th>子服务</th><th>当前状态</th><th>最近数据源</th><th class="num">响应耗时</th><th>最后成功时间</th><th>诊断详情</th></tr></thead><tbody>${shRows}</tbody></table></div>
+          </div>
           <div class="panel">
             <div class="panel-header"><div class="panel-title">已接通的真实免费数据源（零造假降级机制）</div></div>
             <div class="table-wrap"><table class="data-table"><thead><tr><th>数据源</th><th>覆盖市场</th><th>数据类型</th><th>状态</th></tr></thead><tbody>${connRows}</tbody></table></div>
